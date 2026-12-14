@@ -5,10 +5,54 @@ library(ggh4x)
 library(patchwork)
 library(ggplot2)
 library(showtext)
+library(glue)
+library(scales)
 ```
 
 ```{r scripts, include = FALSE}
 source("../code/model_run.R")
+```
+
+```{r prep_results, include = FALSE}
+bldg_tags = tibble(
+  building = as.character(c(180, 181, 189, 191, 196, 205)),
+  ID = c("A", "B", "C", "D", "E", "F")
+)
+plot_df = df |> left_join(bldg_tags, by = "building")
+
+plot_results = results_all |>
+  mutate(date = date(datetime)) |>
+  mutate(hour = hour(datetime)) |>
+  mutate(month = month(datetime)) |>
+  mutate(quarter = quarter(datetime)) |>
+  mutate(season = case_when(
+    quarter == 1 ~ "Jan-Mar",
+    quarter == 2 ~ "Apr-Jun",
+    quarter == 3 ~ "Jul-Sep",
+    quarter == 4 ~ "Oct-Dec",
+  )) |>
+  left_join(bldg_tags, by = "building")
+
+baseline_emissions = summary |> 
+  filter(desc == "No TES") |>
+  rename(elec_emissions_base = elec_emissions) |>
+  rename(elec_h_emissions_base = elec_h_emissions) |>
+  select(building, elec_emissions_base, elec_h_emissions_base)
+
+baseline_energy = summary |> 
+  filter(desc == "No TES") |>
+  rename(elec_awhp_h_base = elec_awhp_h) |>
+  select(building, elec_awhp_h_base)
+
+summary = summary |>
+  left_join(baseline_emissions, by = "building") |>
+  left_join(baseline_energy, by = "building") |>
+  left_join(bldg_tags, by = "building") |>
+  mutate(elec_emissions_diff = 100*(elec_emissions - elec_emissions_base)/elec_emissions_base) |>
+  mutate(elec_h_emissions_diff = 100*(elec_h_emissions - elec_h_emissions_base)/elec_h_emissions_base) |>
+  mutate(elec_awhp_h_diff = 100*(elec_awhp_h - elec_awhp_h_base)/elec_awhp_h_base)
+
+awhp_h_curve = awhp_curves %>% filter(awhp_id == "tool_generic_h_52") %>% drop_na(oa_t,cap_h,cop_h) %>% select(oa_t, cop_h,cap_h) %>% mutate(cop_h_percent = cop_h/max(cop_h), cap_h_percent = cap_h/max(cap_h))
 ```
 
 ```{r plots_pres_setup, include = FALSE, eval = FALSE}
@@ -33,7 +77,7 @@ base_linewidth = 1.15
 ```{r plots_pres_sizing, include = FALSE, eval = FALSE}
 #| fig-width: 8
 #| fig-height: 4.5
-id = "205"
+id = "181"
 peak_date = plot_dates |> filter(building == id, season == "Peak Day") |> pull(date)
 
 scaler = plot_results |> 
@@ -198,16 +242,21 @@ plt_ctrl
 
 id = "181"
 
-ctrl = 3
-eq_scens = c(2,3,13)
-eq_scens_plot = c(3,13)
-# if (ctrl == 1) {
-#   eq_scens = c(2,3) # awhp priority
-# } else if (ctrl == 2) {
-#   eq_scens = c(2,8) # fixed on-peak
-# } else if (ctrl == 3) {
-#   eq_scens = c(2,13) # calc. off-peak
-# }
+ctrl = 2
+
+if (ctrl == 1) {
+  # eq_scens = c(2,3) # awhp priority
+  eq_scens = c(2,3)
+  eq_scens_plot = c(2,3)
+} else if (ctrl == 2) {
+  # eq_scens = c(2,8) # fixed on-peak
+  eq_scens = c(2,3,8)
+  eq_scens_plot = c(3,8)
+} else if (ctrl == 3) {
+  # eq_scens = c(2,13) # calc. off-peak
+  eq_scens = c(2,3,13)
+  eq_scens_plot = c(3,13)
+}
 
 dat_ctrl = plot_results |> 
   filter(building == id, eq_scen_id %in% eq_scens) |>
@@ -220,6 +269,7 @@ dat_ctrl = plot_results |>
   mutate(desc_plot = case_when(
     eq_scen_id == 2 ~ desc,
     eq_scen_id == 3 ~ "Load Leveling Only",
+    eq_scen_id == 8 ~ "Fixed 4-hr Discharging",
     eq_scen_id == 13 ~ "Optimized Emissions",
   ))
 
@@ -251,13 +301,14 @@ plt_ctrl = dat_ctrl |>
     facet_grid(reorder(desc_plot, eq_scen_id) ~ reorder(print_date, quarter), scales = "free_x") +
     guides(color = guide_legend(direction = "horizontal")) +
     theme(
+        legend.position="none",
         # legend.position="top",
         # legend.justification="right",
         # legend.background = element_blank(),
         # strip.text.x = element_blank(),
         plot.subtitle = element_text(colour = "#ffffff"),
         axis.title.y.right = element_text(angle = 90),
-        # text = element_text(family = myFont)
+        text = element_text(family = myFont)
     ) +
     scale_y_continuous(labels=comma, sec.axis = sec_axis(~ . * 3.412, name = "Load [kBtu/h]", labels=comma))
 
@@ -269,7 +320,7 @@ if (ctrl %in% c(2,3)) {
 
 plt_ctrl
 
-# ggsave(glue("figs/pres/ctrl.png"), plot = plt_ctrl, width = 5, height = 4.5, units = "in", dpi = 192)
+ggsave(glue("../figs/working/pres/ctrl_4hr.png"), plot = plt_ctrl, width = 5, height = 4.5, units = "in", dpi = 192)
 ```
 
 ```{r plots_pres_total_B, include = FALSE, eval = FALSE}
@@ -318,7 +369,7 @@ ggsave(glue("figs/pres/tot_emissions_B_1.png"), plot = plt_tot_em_B, width = 8, 
 ```
 
 ```{r plots_pres_total_all, include = FALSE, eval = FALSE}
-#| fig-width: 6
+#| fig-width: 8
 #| fig-height: 4
 
 # ann_awhp = select(AWHP_sizes, ID, red = `AWHP capacity reduction`) |>
@@ -335,8 +386,8 @@ plt_tot_em = summary |>
   mutate(tag = str_c("Building ", ID)) |>
   # left_join(ann_awhp, by = "ID") |>
   filter(!(desc %in% c("No TES", "BaselineGas")),
-    tes_legend == "1 - AWHP Priority",
-    # tes_legend %in% c("1 - AWHP Priority", "2 - Fixed On-Peak Discharging")
+    # tes_legend == "1 - AWHP Priority",
+    tes_legend %in% c("1 - AWHP Priority", "2 - Fixed On-Peak Discharging")
     # tes_legend %in% c("1 - AWHP Priority", "3 - Calc. Off-Peak Charging")
   ) |>
   mutate(tes_legend = case_when(
@@ -403,6 +454,7 @@ ggsave(glue("figs/pres/emissions_rate.png"), plot = f, width = 8, height = 6, un
 ```{r plot_cop, include = FALSE, eval = FALSE}
 #| fig-width: 4
 #| fig-height: 3
+awhp_h_curve = awhp_curves %>% filter(awhp_id == "tool_generic_h_52") %>% drop_na(oa_t,cap_h,cop_h) %>% select(oa_t, cop_h,cap_h) %>% mutate(cop_h_percent = cop_h/max(cop_h), cap_h_percent = cap_h/max(cap_h))
 
 plt_cop = awhp_h_curve |>
   slice(1:9) |>
@@ -413,7 +465,7 @@ plt_cop = awhp_h_curve |>
     theme(text = element_text(family = myFont))
 
 plt_cop
-ggsave(glue("figs/pres/awhp.png"), plot = plt_cop, width = 4, height = 3, units = "in")
+ggsave(glue("../figs/working/pres/awhp.png"), plot = plt_cop, width = 4, height = 3, units = "in", dpi = 192)
 ```
 
 ```{r plot_caiso, include = FALSE, eval = FALSE}
@@ -514,7 +566,7 @@ ggsave(glue("figs/pres/peakday_F.png"), plot = plt_peakday, width = 4, height = 
 #| fig-width: 6
 #| fig-height: 4
 
-dat = plot_df |>
+dat = plot_results |>
   mutate(month = month(datetime), hour = hour(datetime)) |>
   mutate(season = ifelse(month %in% c(1,2,3,10,11,12), "Heating (Oct-Mar)", "Cooling (Apr-Sep)")) |>
   summarize(hhw = mean(hhw)/1000, chw = mean(chw)/1000, .by = c("ID", "season", "hour")) |>
@@ -554,7 +606,31 @@ plt_dataset = dat |>
     facet_grid(ID ~ season, scales = "free")
 
 plt_dataset
-# ggsave(glue("figs/pres/dataset.png"), plot = plt_dataset, width = 6, height = 4, units = "in", dpi = 192)
+ggsave(glue("../figs/working/pres/dataset.png"), plot = plt_dataset, width = 6, height = 4, units = "in", dpi = 192)
+```
+
+```{r gas_to_elec, include = FALSE}
+gas = summary |>
+  filter(desc == "BaselineGas") |>
+  select(building, gas_emissions)
+
+electrification = summary |>
+  filter(eq_scen_id != 1) |>
+  filter(eq_scen_id == 2 | (tes_sizing %in% c("Partial", "5x Partial") & tes_control_id == 3)) |>
+  select(building, eq_scen_id, tes_sizing, desc, tot_emissions, elec_emissions, elec_h_emissions) |>
+  left_join(gas, by = "building") |>
+  mutate(diff = 100*(elec_h_emissions - gas_emissions)/gas_emissions) |>
+  mutate(desc = case_when(
+    eq_scen_id == 2 ~ "AWHP only",
+    tes_sizing == "Partial" ~ "AWHP + 1x tank",
+    tes_sizing == "5x Partial" ~ "AWHP + 5x tank"
+  )) |>
+  group_by(building) |>
+  mutate(order = seq_along(desc)) |>
+  mutate(diff_inter = lag(diff), diff_cumulative = diff - diff_inter) |>
+  mutate(diff_cumulative = ifelse(is.na(diff_cumulative), diff, diff_cumulative)) |>
+  ungroup() |>
+  select(building, desc, diff, diff_cumulative, order)
 ```
 
 ```{r fig-electrif, include = FALSE, eval = FALSE}
@@ -594,7 +670,7 @@ plt_electrif = dat |>
     labs(y="Percent difference in\nannual heating emissions", x = "", fill = "") +
     theme(legend.position="top", axis.text.x = element_blank(), axis.ticks.x = element_blank()) +
     facet_wrap(~ tag) +
-    scale_fill_manual(values = c("#3b7ea1", "#b0750c", "#fdb515"))
+    scale_fill_manual(values = c("#7570b3", "#d95f02", "#1b9e77"))
 
 plt_electrif
 # ggsave(glue("figs/pres/electrif.png"), plot = plt_electrif, width = 6, height = 4, units = "in", dpi = 192)
